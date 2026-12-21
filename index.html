@@ -779,7 +779,7 @@
   const REF_RE = new RegExp(
     '(?<![A-Za-zÆØÅæøå0-9])(?:NS|SN)\\s*[-–/]?\\s*' +
     '(?:(?:' + REF_FAMILY + ')\\s*[-–/]?\\s*)*' +
-    '\\d+(?:\\s*[-–]\\s*\\d+)*' +
+    '\\d+(?:\\s*[-–]\\s*\\d+|[-–][A-Za-z](?![A-Za-z0-9ÆØÅæøå]))*' +
     '(?:\\s*:\\s*\\d{4})?' +
     '(?:\\s*[+/]\\s*(?:NA|AC|A\\d+)(?:\\s*:\\s*\\d{4})?)*', 'gi');
   const NORSOK_RE = /(?<![A-Za-zÆØÅæøå0-9])NORSOK\s+[A-Z]{1,3}-?\d+(?:\s*:\s*\d{4})?/gi;
@@ -831,10 +831,11 @@
       .replace(/ISO IEC/, 'ISO/IEC').replace(/ (TR|TS|TP)\b/, '/$1');
 
     const tail = s.slice(orgRaw.length).replace(/^[\s:\-/]+/, '');
-    const nm = tail.match(/^(\d+)((?:\s*-\s*\d+)*)/);
+    // Delnummer kan være tall (-1-4) eller én bokstav festet til bindestreken (-F, -K), f.eks. NS 3420-F:2012
+    const nm = tail.match(/^(\d+)((?:\s*-\s*\d+|-[A-Z](?![A-Z0-9ÆØÅ]))*)/);
     if (!nm) return null;
     const number = nm[1];
-    const parts  = (nm[2].match(/\d+/g) || []);
+    const parts  = (nm[2].match(/\d+|[A-Z]/g) || []);
 
     const ym = tail.match(/:\s*(\d{4})/);
     const year = ym ? ym[1] : '';
@@ -890,10 +891,16 @@
       m = same.find(w => parsed.year && w.parsed.year && w.parsed.year >= parsed.year);
       if (m) return { match: m, confidence: 'edition', others: 0 };
 
-      // 4) Dokumentet siterer en del, mens hele standarden er trukket.
-      m = cands.find(w => sameBase(w) &&
-        parsed.parts.length > 0 && w.parsed.parts.length === 0);
-      if (m) return { match: m, confidence: 'partial', others: 0 };
+      // 4) Delstandard-treff i begge retninger (delnummer sammenlignes som prefiks):
+      //    a) listen er mindre spesifikk (hele standarden/overordnet del trukket) enn dokumentet
+      //    b) dokumentet er mindre spesifikk (viser til helheten), mens bare deler er trukket
+      const isPrefix = (a, b) => a.length < b.length && a.every((p, i) => p === b[i]);
+      m = cands.find(w => sameBase(w) && isPrefix(w.parsed.parts, parsed.parts));
+      if (m) return { match: m, confidence: 'partial', dir: 'list-broad', others: 0 };
+
+      const narrower = cands.filter(w => sameBase(w) && isPrefix(parsed.parts, w.parsed.parts) &&
+        !(parsed.year && w.parsed.year && w.parsed.year < parsed.year));
+      if (narrower.length) return { match: latest(narrower), confidence: 'partial', dir: 'doc-broad', others: narrower.length - 1 };
 
       return null;
     }
@@ -933,7 +940,12 @@
       return 'Dokumentet viser til en annen utgave enn den som er trukket. Verifiser at utgaven som er oppgitt fortsatt er gyldig.';
     }
     if (hit.confidence === 'partial') {
-      return 'Hele standarden er trukket, mens dokumentet viser til en delstandard. Delen kan være videreført – verifiser.';
+      if (hit.dir === 'doc-broad') {
+        const extra = hit.others > 0 ? ' (+' + hit.others + ' andre trukne deler)' : '';
+        return 'Dokumentet viser til hele standarden, men delen ' + esc(w.Referanse) + ' er trukket' + extra +
+          '. Sjekk at delene som faktisk brukes ikke er berørt.';
+      }
+      return 'Hele standarden (eller en overordnet del) er trukket, mens dokumentet viser til en delstandard. Delen kan være videreført – verifiser.';
     }
     return '';
   }
@@ -1002,7 +1014,7 @@
           if (result) {
             hits.push({
               docRef: ref.display, rawRef: ref.raw,
-              withdrawn: result.match, confidence: result.confidence, others: result.others || 0,
+              withdrawn: result.match, confidence: result.confidence, dir: result.dir || '', others: result.others || 0,
             });
           } else {
             notFound.push({ display: ref.display, raw: ref.raw });
