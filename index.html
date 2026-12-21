@@ -789,14 +789,32 @@
   const NORSOK_RE = /(?<![A-Za-zÆØÅæøå0-9])NORSOK\s+[A-Z]{1,3}-?\d+(?:\s*:\s*\d{4})?/gi;
 
   // Finn standardreferanser i tekst. Returnerer deduplikerte objekter { raw, display, parsed }.
-  // «gjeldende utgave av NS 3420» (før) eller «NS 3420 (gjeldende utgave)» (etter) – bevisst udatert referanse.
-  const DYN_BEFORE = /(?:gjeld(?:ende|ene)|siste|nyeste|aktuelle?)\s+(?:utgave|versjon|revisjon|edisjon)(?:\s+av)?[\s:(\-–]*$/i;
-  const DYN_AFTER  = /^[\s,(\-–]*(?:gjeld(?:ende|ene)|siste|nyeste)\s+(?:utgave|versjon|revisjon|edisjon)/i;
+  // «Gjeldende utgave» – bevisst udatert referanse. Fleksibel gjenkjenning:
+  //   før:  «gjeldende utgave av NS 3420», «til enhver tid gjeldende utgaver av NS 3420, NS 8405 og NS 8407»,
+  //         «gjeldende NS 3420», «siste versjon av standarden NS 3420»
+  //   etter: «NS 3420 (gjeldende utgave)», «NS 3420 i siste versjon», «NS 3420 (gjeldende)», «NS 3420 med senere endringer»
+  const DYN_ADJ  = '(?:(?:til|ved)\\s+enhver\\s+tid\\s+)?(?:gjeld(?:ende|ene)|siste|nyeste|nåværende|aktuelle?|oppdaterte?)';
+  const DYN_NOUN = '(?:utgave(?:r|n|ne)?|versjon(?:er|en|ene)?|revisjon(?:er|en|ene)?|edisjon(?:er|en)?)';
+  const DYN_STD  = '(?:norske?\\s+)?standard(?:en|er|ene)?';
+  // Adjektiv + substantiv (+ «av» + «standard»). Referansen(e) kan komme litt etter, i en oppramsing.
+  const DYN_PHRASE_RE = new RegExp(DYN_ADJ + '\\s+' + DYN_NOUN + '(?:\\s+av)?(?:\\s+(?:de\\s+)?' + DYN_STD + ')?', 'gi');
+  // Adjektiv rett foran referansen: «gjeldende NS 3420», «gjeldende standard NS 3420»
+  const DYN_ADJ_END_RE = new RegExp(DYN_ADJ + '\\s+(?:' + DYN_STD + '\\s+)?[:\\s(\\-–]*$', 'i');
+  const DYN_AFTER = new RegExp('^[\\s,(\\-–:]*(?:(?:i|med|iht\\.?|etter)\\s+)?(?:' +
+    DYN_ADJ + '\\s+' + DYN_NOUN + '|' + DYN_ADJ + '\\s*\\)|' +
+    '(?:med|inkl\\.?|inklusive)\\s+(?:senere|nyere|alle)\\s+(?:endringer|revisjoner|tillegg|utgaver))', 'i');
 
   function isDynamicRef(text, start, end) {
-    const before = text.slice(Math.max(0, start - 80), start).replace(/\s+/g, ' ');
-    const after  = text.slice(end, end + 40).replace(/\s+/g, ' ');
-    return DYN_BEFORE.test(before) || DYN_AFTER.test(after);
+    const before = text.slice(Math.max(0, start - 160), start).replace(/\s+/g, ' ');
+    const after  = text.slice(end, end + 60).replace(/\s+/g, ' ');
+    if (DYN_AFTER.test(after) || DYN_ADJ_END_RE.test(before)) return true;
+    // Siste «gjeldende utgave av …» før referansen, uten setningsslutt imellom (dekker oppramsing)
+    let last = null, m;
+    DYN_PHRASE_RE.lastIndex = 0;
+    while ((m = DYN_PHRASE_RE.exec(before)) !== null) { last = m; if (m.index === DYN_PHRASE_RE.lastIndex) DYN_PHRASE_RE.lastIndex++; }
+    if (!last) return false;
+    const between = before.slice(last.index + last[0].length);
+    return between.length <= 120 && !/[.;!?]/.test(between);
   }
 
   function extractNSRefs(text) {
@@ -815,9 +833,9 @@
       if (!seen.has(key)) {
         seen.set(key, { raw: rawRef, display: parsed ? parsed.canonical : rawRef, parsed: parsed || null, dynamic: f.dyn });
       } else {
-        // Dynamisk bare hvis ALLE forekomster er merket «gjeldende utgave»
+        // Dynamisk hvis minst én forekomst er merket «gjeldende utgave»
         const e = seen.get(key);
-        e.dynamic = e.dynamic && f.dyn;
+        e.dynamic = e.dynamic || f.dyn;
       }
     }
     return [...seen.values()];
@@ -1043,7 +1061,7 @@
           if (result) {
             hits.push({
               docRef: ref.display, rawRef: ref.raw,
-              withdrawn: result.match, confidence: (result.confidence === 'undated' && ref.dynamic) ? 'dynamic' : result.confidence,
+              withdrawn: result.match, confidence: ((result.confidence === 'undated' || (result.confidence === 'partial' && result.dir === 'doc-broad')) && ref.dynamic) ? 'dynamic' : result.confidence,
               dir: result.dir || '', others: result.others || 0,
             });
           } else {
