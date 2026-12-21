@@ -341,7 +341,6 @@
 <body>
 <header class="topbar">
   <div class="tb-inner">
-    <!-- LOGO: lim inn din opprinnelige <img class="nc-logo" src="data:image/png;base64,..."> her -->
     <img class="nc-logo" id="ncLogo" alt="Norconsult" src="" onerror="this.style.display='none'">
     <div class="nc-header-divider" aria-hidden="true"></div>
     <div class="nc-header-titles">
@@ -953,15 +952,16 @@
   }
 
   // Forklaring som vises under hvert treff som ikke er eksakt.
-  function confidenceNote(hit) {
+  function confidenceNote(hit, plain) {
     const w = hit.withdrawn;
+    const E = plain ? (x => String(x)) : esc;
     if (hit.confidence === 'undated') {
       const extra = hit.others > 0 ? ' (+' + hit.others + ' andre trukne utgaver)' : '';
-      return 'Referansen mangler årstall. Utgaven ' + esc(w.Referanse) + ' er trukket' + extra +
+      return 'Referansen mangler årstall. Utgaven ' + E(w.Referanse) + ' er trukket' + extra +
         '. Sjekk at dokumentet viser til gjeldende utgave, og angi årstall i referansen.';
     }
     if (hit.confidence === 'dynamic') {
-      return 'Dokumentet viser til «gjeldende utgave», så referansen følger automatisk nyeste utgave. ' + esc(w.Referanse) +
+      return 'Dokumentet viser til «gjeldende utgave», så referansen følger automatisk nyeste utgave. ' + E(w.Referanse) +
         ' er trukket, men det er trolig ikke noe å gjøre. Sjekk bare at prosjektet ikke forutsetter en bestemt utgave.';
     }
     if (hit.confidence === 'edition') {
@@ -970,7 +970,7 @@
     if (hit.confidence === 'partial') {
       if (hit.dir === 'doc-broad') {
         const extra = hit.others > 0 ? ' (+' + hit.others + ' andre trukne deler)' : '';
-        return 'Dokumentet viser til hele standarden, men delen ' + esc(w.Referanse) + ' er trukket' + extra +
+        return 'Dokumentet viser til hele standarden, men delen ' + E(w.Referanse) + ' er trukket' + extra +
           '. Sjekk at delene som faktisk brukes ikke er berørt.';
       }
       return 'Hele standarden (eller en overordnet del) er trukket, mens dokumentet viser til en delstandard. Delen kan være videreført – verifiser.';
@@ -1172,50 +1172,61 @@
     el.scrollIntoView({ behavior: 'smooth', block: 'start' });
   }
 
-  // ── Excel export – SP-fix: bruker Blob + URL.createObjectURL i stedet for XLSX.writeFile ──
+  // ── Excel export – samme fargespråk og treffnivåer som appen ──────────────
 
-  function exportExcel() {
-    if (!lastResults) return;
+  const XL = {
+    ink: '1A1814', bg: 'F4F1EB', surface: 'FFFDF8', border: 'DDD8CC', muted: '8A8278',
+    bar: '2A2A2A', barText: 'FBF7F3', barMuted: 'CFCFCF', teal: '00ABBD',
+    red:   { fg: 'C84B2F', bg: 'FDF0ED' },
+    amber: { fg: '7A6100', bg: 'FDF8E3', stripe: 'D9B22C' },
+    blue:  { fg: '1E4D8C', bg: 'EEF2FA' },
+    green: { fg: '2A6B3C', bg: 'EEF6F1' },
+  };
+  const XL_FONT  = 'Arial';
+  const XL_SERIF = 'Georgia'; // nærmeste Office-font til Fraunces i appen
 
-    const wb = XLSX.utils.book_new();
-
-    // Sheet 1: Sammendrag
-    const summaryData = [['Dokument', 'Totalt referanser', 'Utgåtte – eksakt treff', 'Usikre – må verifiseres', 'Ikke i listen', 'Merknad']];
-    for (const doc of lastResults) {
-      summaryData.push([doc.fileName, doc.totalInDoc, countExact(doc), countWarn(doc), doc.notFound.length, doc.warning || '']);
+  // Én celle med stil.
+  // o: { bold, italic, sz, color, fill, h, v, wrap, font, noBorder, leftColor, bottom:{style,rgb} }
+  function xc(v, o = {}) {
+    const isNum = typeof v === 'number';
+    const line = { style: 'thin', color: { rgb: XL.border } };
+    let border;
+    if (!o.noBorder) {
+      border = { top: line, bottom: line, left: line, right: line };
+    } else {
+      border = {};
     }
-    summaryData.push([
-      'TOTALT',
-      lastResults.reduce((s, d) => s + d.totalInDoc, 0),
-      lastResults.reduce((s, d) => s + countExact(d), 0),
-      lastResults.reduce((s, d) => s + countWarn(d), 0),
-      lastResults.reduce((s, d) => s + d.notFound.length, 0),
-      '',
-    ]);
-    const summarySheet = XLSX.utils.aoa_to_sheet(summaryData);
-    applySheetStyle(summarySheet, summaryData, true);
-    XLSX.utils.book_append_sheet(wb, summarySheet, 'Sammendrag');
+    if (o.leftColor) border.left = { style: 'thick', color: { rgb: o.leftColor } };
+    if (o.bottom)    border.bottom = { style: o.bottom.style, color: { rgb: o.bottom.rgb } };
+    return {
+      v: (v === null || v === undefined) ? '' : v,
+      t: isNum ? 'n' : 's',
+      s: {
+        font: { name: o.font || XL_FONT, sz: o.sz || 10, bold: !!o.bold, italic: !!o.italic, color: { rgb: o.color || XL.ink } },
+        fill: o.fill ? { patternType: 'solid', fgColor: { rgb: o.fill } } : undefined,
+        border,
+        alignment: { vertical: o.v || 'top', horizontal: o.h, wrapText: o.wrap !== false },
+      },
+    };
+  }
 
-    // Sheet 2: Potensielt utgåtte funn
-    const hitsData = [['Dokument', 'Funnet i dokumentet som', 'Treffnivå', 'Referanse (potensielt utgått)', 'Norsk tittel', 'Trukket tilbake', 'Erstattet av']];
-    for (const doc of lastResults) {
-      for (const hit of doc.hits) {
-        hitsData.push([doc.fileName, hit.rawRef || hit.docRef, confidenceLabel(hit.confidence), hit.withdrawn.Referanse, hit.withdrawn.NorskTittel || '', hit.withdrawn.Dato || '', hit.withdrawn.ErstattetAv || 'Ikke oppgitt']);
-      }
-    }
-    const hitsSheet = XLSX.utils.aoa_to_sheet(hitsData);
-    applySheetStyle(hitsSheet, hitsData, false);
-    XLSX.utils.book_append_sheet(wb, hitsSheet, 'Potensielt utgåtte funn');
+  const xHead = (txt, h) => xc(txt, { bold: true, color: XL.surface, fill: XL.ink, v: 'center', h });
+  const xSev  = sev => ({ red: XL.red, amber: XL.amber, blue: XL.blue, green: XL.green }[sev] || XL.red);
 
-    // Sheet 3: Referanser ikke i listen
-    const okData = [['Dokument', 'Referanse (ikke i utgått-listen)']];
-    for (const doc of lastResults) {
-      for (const ref of doc.notFound) okData.push([doc.fileName, ref.display]);
-    }
-    const okSheet = XLSX.utils.aoa_to_sheet(okData);
-    applySheetStyle(okSheet, okData, false);
-    XLSX.utils.book_append_sheet(wb, okSheet, 'Ikke i listen');
+  // Bygger regneark direkte fra celleobjekter (sikrer at stiler følger med)
+  function buildSheet(rows) {
+    const ws = {};
+    let maxC = 0;
+    rows.forEach((row, r) => row.forEach((cell, c) => {
+      if (!cell) return;
+      ws[XLSX.utils.encode_cell({ r, c })] = cell;
+      if (c > maxC) maxC = c;
+    }));
+    ws['!ref'] = XLSX.utils.encode_range({ s: { r: 0, c: 0 }, e: { r: Math.max(rows.length - 1, 0), c: maxC } });
+    return ws;
+  }
 
+  function downloadWorkbook(wb) {
     // SP-fix: generer Blob og bruk midlertidig <a>-tag for nedlasting
     try {
       // bookSST: true -> ekte delte tekststrenger (t="s"); uten dette skriver
@@ -1236,42 +1247,157 @@
     }
   }
 
-  function applySheetStyle(sheet, data, hasTotalsRow) {
-    const FONT = 'Consolas'; // finnes i Office; DM Mono gjør det ikke
-    const headerFill = { patternType: 'solid', fgColor: { rgb: '1A1814' } };
-    const headerFont = { name: FONT, bold: true, color: { rgb: 'FFFDF8' }, sz: 10 };
-    const bodyFont   = { name: FONT, sz: 10 };
-    const totalFont  = { name: FONT, bold: true, sz: 10 };
-    const totFill    = { patternType: 'solid', fgColor: { rgb: 'F4F1EB' } };
+  function exportExcel() {
+    if (!lastResults) return;
 
-    const nCols = data[0].length;
-    const nRows = data.length;
+    const wb = XLSX.utils.book_new();
+    const today = new Date().toLocaleDateString('nb-NO', { day: 'numeric', month: 'long', year: 'numeric' });
+    const infoBox = document.getElementById('dataInfoBox');
+    const listInfo = (infoBox && infoBox.style.display !== 'none') ? document.getElementById('dataInfoText').textContent : '';
 
-    for (let r = 0; r < nRows; r++) {
-      for (let c = 0; c < nCols; c++) {
-        const cellRef = XLSX.utils.encode_cell({ r, c });
-        if (!sheet[cellRef]) continue;
-        const isHeader = r === 0;
-        const isTotal  = hasTotalsRow && r === nRows - 1;
-        let font = bodyFont, fill = undefined;
-        const border = {
-          top:    { style: 'thin', color: { rgb: 'DDD8CC' } },
-          bottom: { style: 'thin', color: { rgb: 'DDD8CC' } },
-          left:   { style: 'thin', color: { rgb: 'DDD8CC' } },
-          right:  { style: 'thin', color: { rgb: 'DDD8CC' } },
-        };
-        if (isHeader) { font = headerFont; fill = headerFill; }
-        else if (isTotal) { font = totalFont; fill = totFill; }
-        sheet[cellRef].s = { font, fill, border, alignment: { vertical: 'center', wrapText: true } };
+    const sum = fn => lastResults.reduce((s, d) => s + fn(d), 0);
+    const totExact = sum(countExact), totWarn = sum(countWarn), totDyn = sum(countDyn);
+    const totRefs = sum(d => d.totalInDoc), totOk = sum(d => d.notFound.length);
+
+    // ── Ark 1: Sammendrag ─────────────────────────────────────────────────
+    const NC = 7;
+    const rows = [], merges = [], heights = {};
+    const pushRow = (cells, h) => {
+      const row = Array(NC).fill(null);
+      cells.forEach((c, i) => { row[i] = c; });
+      rows.push(row);
+      if (h) heights[rows.length - 1] = h;
+      return rows.length - 1;
+    };
+    const mergeAcross = (r, c1, c2) => merges.push({ s: { r, c: c1 }, e: { r, c: c2 } });
+
+    // Mørk topplinje med turkis strek, som i Norconsult-baren i appen
+    const band = (txt, o, h) => {
+      const base = { fill: XL.bar, noBorder: true, v: 'center', wrap: false, ...(o.last ? { bottom: { style: 'thick', rgb: XL.teal } } : {}) };
+      const cells = [xc(txt, { ...base, ...o })];
+      for (let c = 1; c < NC; c++) cells.push(xc('', base));
+      const r = pushRow(cells, h);
+      mergeAcross(r, 0, NC - 1);
+      return r;
+    };
+    band('NS-Kontroll', { sz: 18, bold: true, color: XL.barText, font: XL_SERIF }, 32);
+    band('Kontroll mot tilbaketrukne NS-standarder · ' + today + (listInfo ? ' · ' + listInfo : ''),
+      { sz: 10, color: XL.barMuted, last: true }, 20);
+    pushRow([], 8);
+
+    // «Kort»-linjer som i appen: farget venstrekant, fargede tall
+    const stat = (label, val, col) => pushRow([
+      xc(label, { bold: true, sz: 11, color: col.fg, fill: col.bg, v: 'center', leftColor: col.fg }),
+      xc(val,   { bold: true, sz: 16, color: col.fg, fill: col.bg, v: 'center', h: 'center', font: XL_SERIF }),
+    ], 26);
+    stat('Utgåtte – eksakt treff', totExact, XL.red);
+    stat('Usikre – må verifiseres', totWarn, XL.amber);
+    stat('Gjeldende utgave angitt', totDyn, XL.blue);
+    stat('Ikke i listen', totOk, XL.green);
+    stat('Standardreferanser totalt', totRefs, { fg: XL.ink, bg: XL.bg });
+    pushRow([], 12);
+
+    // Per dokument
+    pushRow([xHead('Dokument'), xHead('Referanser', 'center'), xHead('Utgåtte', 'center'), xHead('Usikre', 'center'),
+             xHead('Gjeldende utgave', 'center'), xHead('Ikke i listen', 'center'), xHead('Merknad')], 24);
+    for (const d of lastResults) {
+      const e = countExact(d), w = countWarn(d), y = countDyn(d);
+      pushRow([
+        xc(d.fileName, { bold: true, font: XL_SERIF, sz: 11, v: 'center' }),
+        xc(d.totalInDoc, { h: 'center', v: 'center' }),
+        xc(e, { h: 'center', v: 'center', bold: e > 0, color: e > 0 ? XL.red.fg : XL.muted, fill: e > 0 ? XL.red.bg : undefined }),
+        xc(w, { h: 'center', v: 'center', bold: w > 0, color: w > 0 ? XL.amber.fg : XL.muted, fill: w > 0 ? XL.amber.bg : undefined }),
+        xc(y, { h: 'center', v: 'center', bold: y > 0, color: y > 0 ? XL.blue.fg : XL.muted, fill: y > 0 ? XL.blue.bg : undefined }),
+        xc(d.notFound.length, { h: 'center', v: 'center', color: XL.green.fg, fill: XL.green.bg }),
+        xc(d.warning || '', { v: 'center', color: XL.amber.fg }),
+      ], 24);
+    }
+    const tot = { bold: true, fill: XL.bg, v: 'center' };
+    pushRow([xc('TOTALT', tot), xc(totRefs, { ...tot, h: 'center' }),
+             xc(totExact, { ...tot, h: 'center', color: XL.red.fg }), xc(totWarn, { ...tot, h: 'center', color: XL.amber.fg }),
+             xc(totDyn, { ...tot, h: 'center', color: XL.blue.fg }), xc(totOk, { ...tot, h: 'center', color: XL.green.fg }),
+             xc('', tot)], 24);
+    pushRow([], 12);
+
+    // Forklaring av treffnivåene
+    pushRow([xc('Forklaring', { bold: true, sz: 12, font: XL_SERIF, noBorder: true })], 22);
+    const legend = [
+      ['exact',   'Samme standard og samme årstall, eller hele standarden er trukket. Bør byttes.'],
+      ['undated', 'Dokumentet oppgir ikke årstall, men en utgave av standarden er trukket. Sjekk at gjeldende utgave er ment, og angi årstall i referansen.'],
+      ['edition', 'Dokumentet viser til en annen utgave enn den som er trukket. Verifiser at utgaven fortsatt er gyldig.'],
+      ['partial', 'Hele standarden (eller en overordnet del) er trukket mens dokumentet viser til en del, eller omvendt. Verifiser om delen som brukes er berørt.'],
+      ['dynamic', 'Dokumentet viser til «gjeldende utgave». Trolig ikke noe å gjøre, men sjekk at prosjektet ikke forutsetter en bestemt utgave.'],
+    ];
+    for (const [key, txt] of legend) {
+      const c = CONF[key], col = xSev(c.sev);
+      const cells = [xc(c.badge, { bold: true, color: col.fg, fill: col.bg, v: 'center', leftColor: col.fg }), xc(txt, { v: 'center' })];
+      for (let cc = 2; cc < NC; cc++) cells.push(xc('', { v: 'center' }));
+      const rr = pushRow(cells, 34);
+      mergeAcross(rr, 1, NC - 1);
+    }
+    pushRow([], 12);
+    const rd = pushRow([xc('Verktøyet er til hjelp i arbeidet, men garanterer ikke fullstendig treff. Resultater bør alltid verifiseres mot offisielle kilder. Dekker kun tilbaketrukne standarder fra 2023 og frem til siste oppdatering.',
+      { italic: true, color: XL.muted, noBorder: true })], 42);
+    mergeAcross(rd, 0, NC - 1);
+
+    const sumSheet = buildSheet(rows);
+    sumSheet['!cols'] = [{ wch: 38 }, { wch: 14 }, { wch: 12 }, { wch: 12 }, { wch: 18 }, { wch: 14 }, { wch: 46 }];
+    sumSheet['!merges'] = merges;
+    sumSheet['!rows'] = rows.map((_, i) => heights[i] ? { hpt: heights[i] } : {});
+    XLSX.utils.book_append_sheet(wb, sumSheet, 'Sammendrag');
+
+    // ── Ark 2: Funn (røde først, deretter usikre) ─────────────────────────
+    // Kolonne A er en smal fargestripe som tilsvarer venstrekanten på kortene i appen.
+    const hitHead = ['', 'Dokument', 'Status', 'Funnet i dokumentet som', 'Utgått referanse', 'Norsk tittel', 'Trukket tilbake', 'Erstattet av', 'Hva bør sjekkes'];
+    const hitRows = [hitHead.map(h => xHead(h))];
+    let nHits = 0;
+    for (const d of lastResults) {
+      for (const hit of d.hits) {
+        nHits++;
+        const c = CONF[hit.confidence], col = xSev(c.sev);
+        const stripe = c.sev === 'amber' ? XL.amber.stripe : col.fg;
+        hitRows.push([
+          xc('', { fill: stripe, noBorder: true }),
+          xc(d.fileName),
+          xc(c.badge, { bold: true, color: col.fg, fill: col.bg }),
+          xc(hit.rawRef || hit.docRef),
+          xc(hit.withdrawn.Referanse, { bold: true, font: XL_SERIF, sz: 11 }),
+          xc(hit.withdrawn.NorskTittel || '', { italic: true, color: XL.muted }),
+          xc(hit.withdrawn.Dato || ''),
+          xc(hit.withdrawn.ErstattetAv || 'Ikke oppgitt', { color: hit.withdrawn.ErstattetAv ? XL.ink : XL.muted, italic: !hit.withdrawn.ErstattetAv, bold: !!hit.withdrawn.ErstattetAv }),
+          xc(confidenceNote(hit, true) || (hit.confidence === 'exact' ? 'Bytt til erstattende standard.' : ''),
+            hit.confidence === 'exact' ? {} : { color: col.fg, fill: col.bg }),
+        ]);
       }
     }
+    if (nHits === 0) {
+      hitRows.push([xc('', { fill: XL.green.fg }),
+        xc('✓ Ingen potensielt utgåtte standarder funnet.', { color: XL.green.fg, fill: XL.green.bg, bold: true }),
+        ...Array(7).fill(0).map(() => xc('', { fill: XL.green.bg }))]);
+    }
+    const hitSheet = buildSheet(hitRows);
+    hitSheet['!cols'] = [{ wch: 1.5 }, { wch: 28 }, { wch: 26 }, { wch: 26 }, { wch: 26 }, { wch: 40 }, { wch: 16 }, { wch: 26 }, { wch: 60 }];
+    hitSheet['!rows'] = [{ hpt: 24 }];
+    if (nHits > 0) hitSheet['!autofilter'] = { ref: 'A1:I' + (nHits + 1) };
+    XLSX.utils.book_append_sheet(wb, hitSheet, 'Funn');
 
-    const colWidths = data[0].map((_, ci) => {
-      const maxLen = data.reduce((m, row) => Math.max(m, String(row[ci] || '').length), 0);
-      return { wch: Math.min(Math.max(maxLen + 2, 18), 60) };
-    });
-    sheet['!cols'] = colWidths;
-    sheet['!rows'] = data.map((_, ri) => ({ hpt: ri === 0 ? 20 : 18 }));
+    // ── Ark 3: Ikke i listen ──────────────────────────────────────────────
+    const okRows = [['', 'Dokument', 'Referanse (ikke i utgått-listen)'].map(h => xHead(h))];
+    let nOk = 0;
+    for (const d of lastResults) {
+      for (const ref of d.notFound) {
+        nOk++;
+        okRows.push([xc('', { fill: XL.green.fg }), xc(d.fileName), xc(ref.display, { color: XL.green.fg, fill: XL.green.bg, bold: true })]);
+      }
+    }
+    if (nOk === 0) okRows.push([xc('', { fill: XL.muted }), xc('–', { color: XL.muted }), xc('Ingen', { color: XL.muted })]);
+    const okSheet = buildSheet(okRows);
+    okSheet['!cols'] = [{ wch: 1.5 }, { wch: 36 }, { wch: 40 }];
+    okSheet['!rows'] = [{ hpt: 24 }];
+    if (nOk > 0) okSheet['!autofilter'] = { ref: 'A1:C' + (nOk + 1) };
+    XLSX.utils.book_append_sheet(wb, okSheet, 'Ikke i listen');
+
+    downloadWorkbook(wb);
   }
 
   function esc(s) {
