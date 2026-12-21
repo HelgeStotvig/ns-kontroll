@@ -286,6 +286,10 @@
     }
     .badge.red { background: var(--accent-light); color: var(--accent); border: 1px solid #f0c4b8; }
     .badge.amber { background: var(--yellow-light); color: var(--yellow); border: 1px solid #e0d080; }
+    .badge.blue  { background: var(--blue-light); color: var(--blue); border: 1px solid #b9c9e6; }
+    .doc-badge.info { background: var(--blue-light); color: var(--blue); border: 1px solid #b9c9e6; }
+    .hit-row.sev-blue { border-left-color: var(--blue); }
+    .hit-note.info { color: var(--blue); background: var(--blue-light); border-color: #b9c9e6; }
 
     /* Advarsel per dokument (lite tekst / skannet PDF) */
     .doc-warning {
@@ -481,6 +485,7 @@
     undated: { rank: 1, sev: 'amber', badge: 'Usikker – mangler årstall',    label: 'Usikker – referanse mangler årstall' },
     edition: { rank: 2, sev: 'amber', badge: 'Annen utgave – verifiser',     label: 'Annen utgave/år – verifiser' },
     partial: { rank: 3, sev: 'amber', badge: 'Mulig utgått – delstandard',   label: 'Mulig utgått – delstandard, verifiser' },
+    dynamic: { rank: 4, sev: 'blue',  badge: 'Gjeldende utgave angitt',      label: 'Gjeldende utgave angitt – trolig OK' },
   };
 
   // ── Auto-last utgått-liste fra GitHub ────────────────────────────────────
@@ -785,16 +790,35 @@
   const NORSOK_RE = /(?<![A-Za-zÆØÅæøå0-9])NORSOK\s+[A-Z]{1,3}-?\d+(?:\s*:\s*\d{4})?/gi;
 
   // Finn standardreferanser i tekst. Returnerer deduplikerte objekter { raw, display, parsed }.
+  // «gjeldende utgave av NS 3420» (før) eller «NS 3420 (gjeldende utgave)» (etter) – bevisst udatert referanse.
+  const DYN_BEFORE = /(?:gjeld(?:ende|ene)|siste|nyeste|aktuelle?)\s+(?:utgave|versjon|revisjon|edisjon)(?:\s+av)?[\s:(\-–]*$/i;
+  const DYN_AFTER  = /^[\s,(\-–]*(?:gjeld(?:ende|ene)|siste|nyeste)\s+(?:utgave|versjon|revisjon|edisjon)/i;
+
+  function isDynamicRef(text, start, end) {
+    const before = text.slice(Math.max(0, start - 80), start).replace(/\s+/g, ' ');
+    const after  = text.slice(end, end + 40).replace(/\s+/g, ' ');
+    return DYN_BEFORE.test(before) || DYN_AFTER.test(after);
+  }
+
   function extractNSRefs(text) {
-    const raw = (text.match(REF_RE) || []).concat(text.match(NORSOK_RE) || []);
+    const found = [];
+    for (const re of [REF_RE, NORSOK_RE]) {
+      for (const m of text.matchAll(re)) {
+        found.push({ m: m[0], dyn: isDynamicRef(text, m.index, m.index + m[0].length) });
+      }
+    }
     const seen = new Map();
-    for (const m of raw) {
-      const rawRef = m.trim().replace(/\s+/g, ' ');
+    for (const f of found) {
+      const rawRef = f.m.trim().replace(/\s+/g, ' ');
       const parsed = parseRef(rawRef);
       const key = parsed ? parsed.canonical : normKey(rawRef);
       if (!key) continue;
       if (!seen.has(key)) {
-        seen.set(key, { raw: rawRef, display: parsed ? parsed.canonical : rawRef, parsed: parsed || null });
+        seen.set(key, { raw: rawRef, display: parsed ? parsed.canonical : rawRef, parsed: parsed || null, dynamic: f.dyn });
+      } else {
+        // Dynamisk bare hvis ALLE forekomster er merket «gjeldende utgave»
+        const e = seen.get(key);
+        e.dynamic = e.dynamic && f.dyn;
       }
     }
     return [...seen.values()];
@@ -936,6 +960,10 @@
       return 'Referansen mangler årstall. Utgaven ' + esc(w.Referanse) + ' er trukket' + extra +
         '. Sjekk at dokumentet viser til gjeldende utgave, og angi årstall i referansen.';
     }
+    if (hit.confidence === 'dynamic') {
+      return 'Dokumentet viser til «gjeldende utgave», så referansen følger automatisk nyeste utgave. ' + esc(w.Referanse) +
+        ' er trukket, men det er trolig ikke noe å gjøre. Sjekk bare at prosjektet ikke forutsetter en bestemt utgave.';
+    }
     if (hit.confidence === 'edition') {
       return 'Dokumentet viser til en annen utgave enn den som er trukket. Verifiser at utgaven som er oppgitt fortsatt er gyldig.';
     }
@@ -958,7 +986,8 @@
   }
 
   const countExact = d => d.hits.filter(h => h.confidence === 'exact').length;
-  const countWarn  = d => d.hits.filter(h => h.confidence !== 'exact').length;
+  const countWarn  = d => d.hits.filter(h => h.confidence !== 'exact' && h.confidence !== 'dynamic').length;
+  const countDyn   = d => d.hits.filter(h => h.confidence === 'dynamic').length;
 
   // ── Main analysis ─────────────────────────────────────────────────────────
 
@@ -1014,7 +1043,8 @@
           if (result) {
             hits.push({
               docRef: ref.display, rawRef: ref.raw,
-              withdrawn: result.match, confidence: result.confidence, dir: result.dir || '', others: result.others || 0,
+              withdrawn: result.match, confidence: (result.confidence === 'undated' && ref.dynamic) ? 'dynamic' : result.confidence,
+              dir: result.dir || '', others: result.others || 0,
             });
           } else {
             notFound.push({ display: ref.display, raw: ref.raw });
@@ -1085,6 +1115,7 @@
           <span class="doc-badge total">${doc.totalInDoc} referanser funnet</span>
           <span class="doc-badge hits">${countExact(doc)} utgåtte</span>
           <span class="doc-badge warn">${countWarn(doc)} usikre</span>
+          ${countDyn(doc) ? `<span class="doc-badge info">${countDyn(doc)} «gjeldende utgave»</span>` : ''}
           <span class="doc-badge ok">${doc.notFound.length} ikke i listen</span>
         </div>`;
 
@@ -1113,7 +1144,7 @@
                 <div class="hit-found-as">Funnet i dokumentet som: ${foundAs}</div>
                 ${hit.withdrawn.Dato ? `<div class="hit-date">Trukket tilbake ${esc(hit.withdrawn.Dato)}</div>` : ''}
                 <div class="hit-replaced" style="margin-top:8px;">Erstattet av: ${replaced}</div>
-                ${note ? `<div class="hit-note">${note}</div>` : ''}
+                ${note ? `<div class="hit-note${hit.confidence === 'dynamic' ? ' info' : ''}">${note}</div>` : ''}
               </div>
               <span style="flex-shrink:0;margin-top:2px;">${confidenceBadge(hit.confidence)}</span>
             </div>
