@@ -1116,7 +1116,7 @@
           <span class="doc-badge hits">${countExact(doc)} utgåtte</span>
           <span class="doc-badge warn">${countWarn(doc)} usikre</span>
           ${countDyn(doc) ? `<span class="doc-badge info">${countDyn(doc)} «gjeldende utgave»</span>` : ''}
-          <span class="doc-badge ok">${doc.notFound.length} ikke i listen</span>
+          <span class="doc-badge ok">${doc.notFound.length} ingen treff</span>
         </div>`;
 
       if (doc.warning) {
@@ -1155,7 +1155,7 @@
 
       if (doc.notFound.length > 0) {
         html += `<div class="result-block" style="margin-top:10px;">
-          <div class="sub-label">Standarder ikke i utgått-listen – ${esc(baseName)}</div>
+          <div class="sub-label">Ingen treff i listen over utgåtte standarder – ${esc(baseName)}</div>
           <div class="ok-chips">`;
         for (const ref of doc.notFound) html += `<span class="ok-chip">${esc(ref.display)}</span>`;
         html += `</div></div>`;
@@ -1293,24 +1293,24 @@
     stat('Utgåtte – eksakt treff', totExact, XL.red);
     stat('Usikre – må verifiseres', totWarn, XL.amber);
     stat('Gjeldende utgave angitt', totDyn, XL.blue);
-    stat('Ikke i listen', totOk, XL.green);
+    stat('Ingen treff (ikke utgått)', totOk, XL.green);
     stat('Standardreferanser totalt', totRefs, { fg: XL.ink, bg: XL.bg });
     pushRow([], 12);
 
     // Per dokument
     pushRow([xHead('Dokument'), xHead('Referanser', 'center'), xHead('Utgåtte', 'center'), xHead('Usikre', 'center'),
-             xHead('Gjeldende utgave', 'center'), xHead('Ikke i listen', 'center'), xHead('Merknad')], 24);
+             xHead('Gjeldende utgave', 'center'), xHead('Ingen treff', 'center'), xHead('Merknad')], 24);
     for (const d of lastResults) {
       const e = countExact(d), w = countWarn(d), y = countDyn(d);
       pushRow([
-        xc(d.fileName, { bold: true, font: XL_SERIF, sz: 11, v: 'center' }),
+        xc(d.fileName, { bold: true, font: XL_SERIF, sz: 10, v: 'center' }),
         xc(d.totalInDoc, { h: 'center', v: 'center' }),
         xc(e, { h: 'center', v: 'center', bold: e > 0, color: e > 0 ? XL.red.fg : XL.muted, fill: e > 0 ? XL.red.bg : undefined }),
         xc(w, { h: 'center', v: 'center', bold: w > 0, color: w > 0 ? XL.amber.fg : XL.muted, fill: w > 0 ? XL.amber.bg : undefined }),
         xc(y, { h: 'center', v: 'center', bold: y > 0, color: y > 0 ? XL.blue.fg : XL.muted, fill: y > 0 ? XL.blue.bg : undefined }),
         xc(d.notFound.length, { h: 'center', v: 'center', color: XL.green.fg, fill: XL.green.bg }),
         xc(d.warning || '', { v: 'center', color: XL.amber.fg }),
-      ], 24);
+      ], 32);
     }
     const tot = { bold: true, fill: XL.bg, v: 'center' };
     pushRow([xc('TOTALT', tot), xc(totRefs, { ...tot, h: 'center' }),
@@ -1341,7 +1341,10 @@
     mergeAcross(rd, 0, NC - 1);
 
     const sumSheet = buildSheet(rows);
-    sumSheet['!cols'] = [{ wch: 38 }, { wch: 14 }, { wch: 12 }, { wch: 12 }, { wch: 18 }, { wch: 14 }, { wch: 46 }];
+    // Dokumentkolonnen tilpasses lengste filnavn (maks 70 tegn), så navnene ikke brytes
+    const longestName = lastResults.reduce((m, d) => Math.max(m, d.fileName.length), 0);
+    sumSheet['!cols'] = [{ wch: Math.min(Math.max(Math.round(longestName * 1.15) + 4, 38), 70) },
+      { wch: 14 }, { wch: 12 }, { wch: 12 }, { wch: 18 }, { wch: 14 }, { wch: 46 }];
     sumSheet['!merges'] = merges;
     sumSheet['!rows'] = rows.map((_, i) => heights[i] ? { hpt: heights[i] } : {});
     XLSX.utils.book_append_sheet(wb, sumSheet, 'Sammendrag');
@@ -1381,8 +1384,8 @@
     if (nHits > 0) hitSheet['!autofilter'] = { ref: 'A1:I' + (nHits + 1) };
     XLSX.utils.book_append_sheet(wb, hitSheet, 'Funn');
 
-    // ── Ark 3: Ikke i listen ──────────────────────────────────────────────
-    const okRows = [['', 'Dokument', 'Referanse (ikke i utgått-listen)'].map(h => xHead(h))];
+    // ── Ark 3: Ingen treff ──────────────────────────────────────────────
+    const okRows = [['', 'Dokument', 'Referanse (ikke funnet i listen over utgåtte)'].map(h => xHead(h))];
     let nOk = 0;
     for (const d of lastResults) {
       for (const ref of d.notFound) {
@@ -1395,7 +1398,7 @@
     okSheet['!cols'] = [{ wch: 1.5 }, { wch: 36 }, { wch: 40 }];
     okSheet['!rows'] = [{ hpt: 24 }];
     if (nOk > 0) okSheet['!autofilter'] = { ref: 'A1:C' + (nOk + 1) };
-    XLSX.utils.book_append_sheet(wb, okSheet, 'Ikke i listen');
+    XLSX.utils.book_append_sheet(wb, okSheet, 'Ingen treff');
 
     downloadWorkbook(wb);
   }
